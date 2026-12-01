@@ -110,6 +110,7 @@ export const displayBlockUnlessDisabledAttr = 'data-xkit-display-block';
 export const displayInlineBlockUnlessDisabledAttr = 'data-xkit-display-inline-block';
 export const displayFlexUnlessDisabledAttr = 'data-xkit-display-flex';
 export const displayInlineFlexUnlessDisabledAttr = 'data-xkit-display-inline-flex';
+export const displayContentsUnlessDisabledAttr = 'data-xkit-display-contents';
 
 /**
  * This variable is set to "unset" in the src/content_scripts/interface.css static stylesheet.
@@ -141,6 +142,9 @@ document.documentElement.append(
     [${displayInlineFlexUnlessDisabledAttr}] {
       display: var(--none-if-xkit-disabled, inline-flex);
     }
+    [${displayContentsUnlessDisabledAttr}] {
+      display: var(--none-if-xkit-disabled, contents);
+    }
   `),
 );
 
@@ -167,14 +171,14 @@ export const postType = ({ trail = [], content = [], layout = [] }) => {
   else return 'text';
 };
 
-const getClosestWithOverflow = element => {
+const getClosestWithOverflow = (element, direction) => {
   const parent = element.parentElement;
   if (!parent) {
     return element;
-  } else if (getComputedStyle(parent).overflowX !== 'visible') {
+  } else if (getComputedStyle(parent)[direction] !== 'visible') {
     return parent;
   } else {
-    return getClosestWithOverflow(parent);
+    return getClosestWithOverflow(parent, direction);
   }
 };
 
@@ -187,14 +191,17 @@ const isVerticallyOverflowing = element => {
  * Append a DOM element to a target container, attempting to position it so it is fully visible rather than overflowing into a hidden area.
  * @param {Element} element Element to append
  * @param {Element} target Target container
- * @param {'below'|'above'} defaultPosition Above/below position to use if both are valid
+ * @param {"below" | "above"} defaultPosition Above/below position to use if both are valid
  */
 export const appendWithoutOverflow = (element, target, defaultPosition = 'below') => {
   element.dataset.position = defaultPosition;
   element.style.removeProperty('--horizontal-offset');
 
-  target.appendChild(element);
+  if (target.lastChild !== element) {
+    target.append(element);
+  }
 
+  // Attempt to vertically place the element within the viewport, falling back to the default position.
   if (isVerticallyOverflowing(element)) {
     element.dataset.position = defaultPosition === 'below' ? 'above' : 'below';
   }
@@ -202,7 +209,25 @@ export const appendWithoutOverflow = (element, target, defaultPosition = 'below'
     element.dataset.position = defaultPosition;
   }
 
-  const preventOverflowTarget = getClosestWithOverflow(target);
+  // Override the above so the element is fully accessible via scroll, if necessary, falling back to "below" (which will extend the scroll container).
+  const verticalScrollContainer = getClosestWithOverflow(target, 'overflowY');
+  const verticalScrollRect = verticalScrollContainer.getBoundingClientRect();
+  const lowestAccessibleY = verticalScrollRect.bottom;
+  if (element.getBoundingClientRect().bottom > lowestAccessibleY) {
+    element.dataset.position = 'above';
+  }
+  const highestAccessibleY = Math.max(
+    verticalScrollRect.top,
+    // Exclude space covered unconditionally by the mobile header, if present.
+    // Note: "mobileHeader" is the header's static-postion div container , not the header itself that will take up viewport area even if the user is scrolled down.
+    verticalScrollContainer.querySelector(keyToCss('mobileHeader'))?.getBoundingClientRect()?.bottom ?? -Infinity,
+  );
+  if (element.getBoundingClientRect().top < highestAccessibleY) {
+    element.dataset.position = 'below';
+  }
+
+  // Attempt to horizontally place the element within the viewport.
+  const preventOverflowTarget = getClosestWithOverflow(target, 'overflowX');
   const preventOverflowTargetRect = preventOverflowTarget.getBoundingClientRect();
   const elementRect = element.getBoundingClientRect();
 
@@ -217,7 +242,7 @@ export const appendWithoutOverflow = (element, target, defaultPosition = 'below'
  * Navigate up the React component tree to find an element's closest rendered parent matching a given selector. Follows React "portals".
  * @param {Element} element A target element, such as a portalled menu
  * @param {string} selector CSS selector
- * @returns {element?} An element matching the selector and "containing" the target element
+ * @returns {Promise<Element | undefined>} An element matching the selector and "containing" the target element
  */
 export const getClosestRenderedElement = (element, selector) =>
   inject('/main_world/closest_rendered_element.js', [selector], element);

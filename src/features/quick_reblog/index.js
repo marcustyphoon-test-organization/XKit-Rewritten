@@ -1,7 +1,7 @@
 import { removeElementsById } from '../../utils/cleanup.js';
 import { sha256 } from '../../utils/crypto.js';
 import { keyToCss } from '../../utils/css_map.js';
-import { div, select, input, fieldset, button, option, hr, span } from '../../utils/dom.js';
+import { div, select, input, fieldset, button, option, hr, span, textarea } from '../../utils/dom.js';
 import { postSelector, filterPostElements, postType, appendWithoutOverflow, buildStyle } from '../../utils/interface.js';
 import { showErrorModal } from '../../utils/modals.js';
 import { onNewPosts } from '../../utils/mutations.js';
@@ -23,7 +23,7 @@ const suggestedTagsPanelId = 'xkit-quick-reblog-suggested-tags-panel';
 const blogSelector = select({ change: onBlogSelectorChange });
 const blogAvatar = div({ class: 'avatar' });
 const blogSelectorContainer = div({ class: 'select-container' }, [blogAvatar, blogSelector]);
-const commentInput = input({ autocomplete: 'off', placeholder: 'Comment', keydown: onTextFieldKeyDown });
+const commentInput = textarea({ autocomplete: 'off', placeholder: 'Comment', keydown: onTextFieldKeyDown });
 const tagsTabList = div({ role: 'tablist' }, [
   button({
     'aria-controls': quickTagsPanelId,
@@ -83,7 +83,6 @@ const quickTagsStorageKey = 'quick_tags.preferences.tagBundles';
 const blogHashes = new Map();
 const avatarUrls = new Map();
 
-const buttonSelector = `${postSelector} footer a, ${postSelector} footer button`;
 const reblogButtonSelector = `${postSelector} footer :is(
   a[href*="/reblog/"],
   button:has(
@@ -176,13 +175,17 @@ const resetPopupState = () => {
   suggestedTagsPanel.hidden = quickTagsIntegration || !showTagSuggestions;
 };
 
-const showPopupOnHover = async ({ currentTarget }) => {
-  if (!currentTarget.matches(reblogButtonSelector)) return;
+/** @param {MouseEvent} event document.body mouseover/pointercancel event object */
+const showPopupOnHover = async ({ target }) => {
+  if (!(target instanceof Element)) return;
 
-  const buttonDiv = currentTarget.closest(buttonDivSelector) ?? currentTarget.parentElement;
+  const reblogButton = target.closest(reblogButtonSelector);
+  if (reblogButton === null) return;
+
+  const buttonDiv = reblogButton.closest(buttonDivSelector) ?? reblogButton.parentElement;
   if (buttonDiv.matches(':has([aria-expanded="true"])')) return;
 
-  const thisPost = currentTarget.closest(postSelector);
+  const thisPost = reblogButton.closest(postSelector);
   const { blog, canReblog } = await timelineObject(thisPost);
   if (canReblog === false || blog?.isPasswordProtected) return;
 
@@ -246,6 +249,10 @@ async function reblogPost ({ currentTarget }) {
   const { state } = currentTarget.dataset;
 
   const blog = blogSelector.value;
+  const content = commentInput.value
+    .split(/\n{2,}/)
+    .filter(Boolean)
+    .map(text => ({ text, type: 'text' }));
   const tags = [
     ...tagsInput.value.split(','),
     ...reblogTag ? [reblogTag] : [],
@@ -256,12 +263,12 @@ async function reblogPost ({ currentTarget }) {
   const requestPath = `/v2/blog/${blog}/posts`;
 
   const requestBody = {
-    content: commentInput.value ? [{ formatting: [], type: 'text', text: commentInput.value }] : [],
-    tags,
+    content,
     parent_post_id: postID,
     parent_tumblelog_uuid: parentTumblelogUUID,
     reblog_key: reblogKey,
     state,
+    tags,
   };
 
   try {
@@ -382,20 +389,21 @@ const updateRememberedBlog = async ({ currentTarget: { value: selectedBlog } }) 
   browser.storage.local.set({ [rememberedBlogStorageKey]: rememberedBlogs });
 };
 
-/**
- * Chromium passes a full PointerEvent here; Firefox passes a MouseEvent.
- * @see https://developer.mozilla.org/en-US/docs/Web/API/Element/contextmenu_event
- * @see https://developer.mozilla.org/en-US/docs/Web/API/MouseEvent/mozInputSource
- */
+/** @see https://developer.mozilla.org/en-US/docs/Web/API/MouseEvent/mozInputSource */
 const MOZ_SOURCE_TOUCH = 5;
 
-const preventLongPressMenu = ({ currentTarget, originalEvent: event }) => {
-  if (!currentTarget.matches(reblogButtonSelector)) return;
+/**
+ * @param {PointerEvent | MouseEvent} event document.body contextmenu event object. This is not a `PointerEvent` in Firefox ≤128.
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/Element/contextmenu_event
+ */
+const preventLongPressMenu = (event) => {
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest(reblogButtonSelector) === null) return;
 
   const isTouchEvent = event.pointerType === 'touch';
-  const firefoxIsTouchEvent = event.mozInputSource === MOZ_SOURCE_TOUCH;
+  const isMozTouchEvent = event.mozInputSource === MOZ_SOURCE_TOUCH;
 
-  if (isTouchEvent || firefoxIsTouchEvent) {
+  if (isTouchEvent || isMozTouchEvent) {
     event.preventDefault();
   }
 };
@@ -454,9 +462,9 @@ export const main = async function () {
   onBlogSelectorChange();
   resetPopupState();
 
-  $(document.body).on('mouseenter', buttonSelector, showPopupOnHover);
-  $(document.body).on('pointercancel', buttonSelector, showPopupOnHover);
-  $(document.body).on('contextmenu', buttonSelector, preventLongPressMenu);
+  document.body.addEventListener('mouseover', showPopupOnHover);
+  document.body.addEventListener('pointercancel', showPopupOnHover);
+  document.body.addEventListener('contextmenu', preventLongPressMenu);
 
   if (quickTagsIntegration) {
     browser.storage.local.onChanged.addListener(updateQuickTags);
@@ -469,9 +477,9 @@ export const main = async function () {
 };
 
 export const clean = async function () {
-  $(document.body).off('mouseenter', buttonSelector, showPopupOnHover);
-  $(document.body).off('pointercancel', buttonSelector, showPopupOnHover);
-  $(document.body).off('contextmenu', buttonSelector, preventLongPressMenu);
+  document.body.removeEventListener('mouseover', showPopupOnHover);
+  document.body.removeEventListener('pointercancel', showPopupOnHover);
+  document.body.removeEventListener('contextmenu', preventLongPressMenu);
   popupElement.remove();
 
   blogSelector.removeEventListener('change', updateRememberedBlog);

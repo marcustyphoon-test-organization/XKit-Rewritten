@@ -1,20 +1,19 @@
-import { removeElementsByClassName } from '../../utils/cleanup.js';
+import { removeAttribute, removeElementsByClassName } from '../../utils/cleanup.js';
 import { keyToCss } from '../../utils/css_map.js';
 import { canvas, div } from '../../utils/dom.js';
 import { buildStyle, postSelector } from '../../utils/interface.js';
 import { memoize } from '../../utils/memoize.js';
 import { pageModifications } from '../../utils/mutations.js';
-import { getPreferences } from '../../utils/preferences.js';
 
 /** @type {AbortController}   */ let loadEventController;
-/** @type {"eager" | "lazy"}  */ let loadingMode;
 
+const pausedAttribute = 'data-paused-gif';
 const canvasClass = 'xkit-paused-gif-placeholder';
-const pausedPosterAttribute = 'data-paused-gif-use-poster';
 const pausedBackgroundImageVar = '--xkit-paused-gif-background-image';
 const hoverContainerAttribute = 'data-paused-gif-hover-container';
 const labelAttribute = 'data-paused-gif-label';
 const labelSizeAttribute = 'data-paused-gif-label-size';
+const positionHoverFixAttribute = 'data-paused-gif-position-hover-fix';
 const containerClass = 'xkit-paused-gif-container';
 
 const hovered = `:is(:hover, [${hoverContainerAttribute}]:hover *)`;
@@ -63,10 +62,15 @@ export const styleElement = buildStyle(`
   background-color: rgb(var(--white));
 }
 
+:has(> ${keyToCss('playButton')}) > .${canvasClass},
+:has(> ${keyToCss('playButton')})[${labelAttribute}="after"]::after,
+:has(> ${keyToCss('playButton')})[${labelAttribute}="before"]::before {
+  display: none;
+}
+
 .${canvasClass}${parentHovered},
 [${labelAttribute}="after"]${hovered}::after,
-[${labelAttribute}="before"]${hovered}::before,
-[${pausedPosterAttribute}]:not(${hovered}) > div > ${keyToCss('knightRiderLoader')} {
+[${labelAttribute}="before"]${hovered}::before {
   display: none !important;
 }
 ${keyToCss('background')}[${labelAttribute}="after"]::after,
@@ -75,18 +79,13 @@ ${keyToCss('background')}[${labelAttribute}="before"]::before {
   display: none;
 }
 
-[${pausedPosterAttribute}]:not(${hovered}) > img${keyToCss('poster')} {
-  visibility: visible !important;
-}
-[${pausedPosterAttribute}="eager"]:not(${hovered}) > img:not(${keyToCss('poster')}) {
-  visibility: hidden !important;
-}
-[${pausedPosterAttribute}="lazy"]:not(${hovered}) > img:not(${keyToCss('poster')}) {
-  display: none;
-}
-
 [style*="${pausedBackgroundImageVar}"]:not(${hovered}) {
   background-image: var(${pausedBackgroundImageVar}) !important;
+}
+
+[${positionHoverFixAttribute}] {
+  position: relative;
+  pointer-events: auto !important;
 }
 `);
 
@@ -170,6 +169,9 @@ const createPausedUrlIfAnimated = memoize(async sourceUrl => {
 const pauseGif = async function (gifElement) {
   if (gifElement.currentSrc.endsWith('.webp') && !(await isAnimated(gifElement.currentSrc))) return;
 
+  if (gifElement.hasAttribute(pausedAttribute)) return;
+  gifElement.toggleAttribute(pausedAttribute, true);
+
   const image = new Image();
   image.src = gifElement.currentSrc;
   image.onload = () => {
@@ -183,6 +185,10 @@ const pauseGif = async function (gifElement) {
       canvasElement.getContext('2d').drawImage(image, 0, 0);
       gifElement.after(canvasElement);
       addLabel(gifElement);
+
+      gifElement.closest(keyToCss(
+        'adContainer', // sidebar advertisement
+      ))?.setAttribute(positionHoverFixAttribute, '');
     }
   };
 };
@@ -200,26 +206,17 @@ const processGifs = function (gifElements) {
 
     gifElement.decoding = 'sync';
 
-    const posterElement = gifElement.parentElement.querySelector(keyToCss('poster'));
-    if (posterElement) {
-      gifElement.parentElement.setAttribute(pausedPosterAttribute, loadingMode);
-      addLabel(posterElement);
-      return;
-    }
-
     if (gifElement.complete && gifElement.currentSrc) {
       pauseGif(gifElement);
-    } else {
-      gifElement.addEventListener('load', () => pauseGif(gifElement), {
-        once: true,
-        signal: loadEventController.signal,
-      });
     }
+    gifElement.addEventListener('load', () => pauseGif(gifElement), {
+      signal: loadEventController.signal,
+    });
   });
 };
 
 const sourceUrlRegex = /url\(["'][^)]*?\.(?:gif|gifv|webp)["']\)/g;
-const processBackgroundGifs = function (gifBackgroundElements) {
+const processBackgroundGifs = gifBackgroundElements => requestAnimationFrame(() =>
   gifBackgroundElements.forEach(async gifBackgroundElement => {
     const sourceValue = getComputedStyle(gifBackgroundElement).backgroundImage;
 
@@ -243,8 +240,13 @@ const processBackgroundGifs = function (gifBackgroundElements) {
       sourceValue.replace(sourceUrlRegex, `url("${pausedUrl}")`),
     );
     addLabel(gifBackgroundElement, true);
-  });
-};
+
+    gifBackgroundElement.closest(keyToCss(
+      'media', // old activity item: "liked your post", "reblogged your post", "mentioned you in a post"
+      'activityMedia', // new activity item: "replied to your post", "replied to you in a post"
+    ))?.setAttribute(positionHoverFixAttribute, '');
+  }),
+);
 
 const processRows = function (rowsElements) {
   rowsElements.forEach(rowsElement => {
@@ -265,17 +267,8 @@ const processRows = function (rowsElements) {
 const processHoverableElements = elements =>
   elements.forEach(element => element.toggleAttribute(hoverContainerAttribute, true));
 
-const onStorageChanged = async function (changes) {
-  const { 'accesskit.preferences.disable_gifs_loading_mode': modeChanges } = changes;
-  if (modeChanges?.oldValue === undefined) return;
-
-  loadingMode = modeChanges.newValue;
-};
-
 export const main = async function () {
   loadEventController = new AbortController();
-
-  ({ disable_gifs_loading_mode: loadingMode } = await getPreferences('accesskit'));
 
   const gifImage = `
     :is(
@@ -290,7 +283,7 @@ export const main = async function () {
         'tagImage', // search page sidebar related tags, recommended tag carousel entry: https://www.tumblr.com/search/gif, https://www.tumblr.com/explore/recommended-for-you
         'topPost', // activity page top post
         'takeoverBanner', // advertisement
-        'mrecContainer', // advertisement
+        'mrecContainer', // sidebar advertisement
       )}
     ) img:is([srcset*=".gif"], [src*=".gif"], [srcset*=".webp"], [src*=".webp"]):not(${keyToCss('poster')})
   `;
@@ -298,6 +291,8 @@ export const main = async function () {
 
   const gifBackgroundImage = `
     ${keyToCss(
+      'media', // old activity item: "liked your post", "reblogged your post", "mentioned you in a post"
+      'activityMedia', // new activity item: "replied to your post", "replied to you in a post"
       'communityHeaderImage', // search page tags section header: https://www.tumblr.com/search/gif?v=tag
       'bannerImage', // tagged page sidebar header: https://www.tumblr.com/tagged/gif
       'tagChicletWrapper', // "trending" / "your tags" timeline carousel entry: https://www.tumblr.com/dashboard/trending, https://www.tumblr.com/dashboard/hubs
@@ -309,6 +304,8 @@ export const main = async function () {
   const hoverableElement = [
     `${keyToCss('listTimelineObject')} ${keyToCss('carouselWrapper')} ${keyToCss('postCard')}`, // recommended blog carousel entry
     `div:has(> a${keyToCss('cover')}):has(${keyToCss('communityCategoryImage')})`, // tumblr communities browse page entry: https://www.tumblr.com/communities/browse
+    `${keyToCss('gridTimelineObject')}`, // likes page or patio grid view post: https://www.tumblr.com/likes
+    `${keyToCss('fixedHeightTile')} ${keyToCss('contentWrapper')}`, // trending tag preview card: https://www.tumblr.com/explore/trending
   ].join(', ');
   pageModifications.register(hoverableElement, processHoverableElements);
 
@@ -316,13 +313,10 @@ export const main = async function () {
     `:is(${postSelector}, ${keyToCss('blockEditorContainer')}) ${keyToCss('rows')}`,
     processRows,
   );
-
-  browser.storage.local.onChanged.addListener(onStorageChanged);
 };
 
 export const clean = async function () {
   loadEventController.abort();
-  browser.storage.local.onChanged.removeListener(onStorageChanged);
 
   pageModifications.unregister(processGifs);
   pageModifications.unregister(processBackgroundGifs);
@@ -333,11 +327,12 @@ export const clean = async function () {
     wrapper.replaceWith(...wrapper.children),
   );
 
+  removeAttribute(pausedAttribute);
   removeElementsByClassName(canvasClass);
-  $(`[${labelAttribute}]`).removeAttr(labelAttribute);
-  $(`[${labelSizeAttribute}]`).removeAttr(labelSizeAttribute);
-  $(`[${pausedPosterAttribute}]`).removeAttr(pausedPosterAttribute);
-  $(`[${hoverContainerAttribute}]`).removeAttr(hoverContainerAttribute);
+  removeAttribute(labelAttribute);
+  removeAttribute(labelSizeAttribute);
+  removeAttribute(hoverContainerAttribute);
+  removeAttribute(positionHoverFixAttribute);
   [...document.querySelectorAll(`[style*="${pausedBackgroundImageVar}"]`)]
     .forEach(element => element.style.removeProperty(pausedBackgroundImageVar));
 };

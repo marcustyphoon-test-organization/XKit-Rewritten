@@ -1,4 +1,4 @@
-import { removeClassName, removeElementsByClassName } from '../../utils/cleanup.js';
+import { removeAttribute, removeClassName, removeElementsByClassName } from '../../utils/cleanup.js';
 import { keyToCss } from '../../utils/css_map.js';
 import { path, svg, title, use } from '../../utils/dom.js';
 import { buildStyle, getTimelineItemWrapper, filterPostElements, getPopoverWrapper, notificationSelector } from '../../utils/interface.js';
@@ -84,7 +84,7 @@ const addIcons = function (postElements) {
       ? await getIsFollowing(blogName, postElement)
       : false;
     const isMutual = followingBlog
-      ? await getIsFollowingYou(blogName)
+      ? await getIsFollowingYou(blogName, postElement)
       : false;
 
     if (isMutual) {
@@ -103,7 +103,7 @@ const addBlogCardIcons = blogCardLinks =>
     if (!blogName || userBlogNames.includes(blogName)) return;
 
     const followingBlog = await getIsFollowing(blogName, blogCardLink);
-    const isFollowingYou = await getIsFollowingYou(blogName);
+    const isFollowingYou = await getIsFollowingYou(blogName, blogCardLink);
     const isMutual = followingBlog && isFollowingYou;
 
     if (isFollowingYou) {
@@ -117,9 +117,9 @@ const getIsFollowing = async (blogName, element) => {
       await blogData(element),
       (await timelineObject(element))?.blog,
       (await timelineObject(element))?.authorBlog,
-    ].find((data) => blogName === data?.name);
+    ].find((data) => blogName === data?.name && data.followed !== undefined);
 
-    following[blogName] = blog
+    following[blogName] ??= blog
       ? Promise.resolve(blog.followed)
       : apiFetch(`/v2/blog/${blogName}/info`)
         .then(({ response: { blog: { followed } } }) => followed)
@@ -128,11 +128,36 @@ const getIsFollowing = async (blogName, element) => {
   return following[blogName];
 };
 
-const getIsFollowingYou = (blogName) => {
+const waitForViewportIntersection = (element, rootMargin) =>
+  new Promise(resolve => {
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(({ isIntersecting }) => isIntersecting)) {
+          resolve();
+          observer.disconnect();
+        }
+      },
+      { rootMargin },
+    );
+    observer.observe(element);
+  });
+
+const getIsFollowingYou = async (blogName, element) => {
   if (followingYou[blogName] === undefined) {
-    followingYou[blogName] = apiFetch(`/v2/blog/${primaryBlogName}/followed_by`, { queryParams: { query: blogName } })
-      .then(({ response: { followedBy } }) => followedBy)
-      .catch(() => Promise.resolve(false));
+    // Naturally throttle API requests (to an extent) by waiting for scroll
+    await waitForViewportIntersection(element, '100% 0px');
+
+    const blog = [
+      await blogData(element),
+      (await timelineObject(element))?.blog,
+      (await timelineObject(element))?.authorBlog,
+    ].find((data) => blogName === data?.name && data.isFollowingYou !== undefined);
+
+    followingYou[blogName] ??= blog
+      ? Promise.resolve(blog.isFollowingYou)
+      : apiFetch(`/v2/blog/${primaryBlogName}/followed_by`, { queryParams: { query: blogName } })
+        .then(({ response: { followedBy } }) => followedBy)
+        .catch(() => Promise.resolve(false));
   }
   return followingYou[blogName];
 };
@@ -173,6 +198,6 @@ export const clean = async function () {
   styleElement.remove();
 
   removeClassName(mutualsClass);
-  $(`[${hiddenAttribute}]`).removeAttr(hiddenAttribute);
+  removeAttribute(hiddenAttribute);
   removeElementsByClassName(mutualIconClass);
 };

@@ -1,4 +1,4 @@
-import { removeClassName, removeElementsByClassName } from '../../utils/cleanup.js';
+import { removeAttribute, removeClassName, removeElementsByClassName } from '../../utils/cleanup.js';
 import { keyToCss } from '../../utils/css_map.js';
 import { a, div } from '../../utils/dom.js';
 import { filterPostElements, getTimelineItemWrapper } from '../../utils/interface.js';
@@ -88,8 +88,8 @@ const getLocation = timelineElement => {
   return Object.keys(on).find(location => on[location]);
 };
 
-const processTimelines = async () => {
-  [...document.querySelectorAll(timelineSelector)].forEach(async timelineElement => {
+const processTimelines = timelineElements =>
+  new Set(timelineElements).forEach(async timelineElement => {
     const location = getLocation(timelineElement);
 
     const currentControls = [...timelineElement.children]
@@ -100,10 +100,9 @@ const processTimelines = async () => {
       if (location) addControls(timelineElement, location);
     }
   });
-};
 
 const processPosts = async function (postElements) {
-  processTimelines();
+  processTimelines(postElements.map(postElement => postElement.closest(timelineSelector)));
 
   filterPostElements(postElements, { includeFiltered })
     .forEach(async postElement => {
@@ -144,7 +143,7 @@ export const main = async function () {
 export const clean = async function () {
   onNewPosts.removeListener(processPosts);
 
-  $(`[${hiddenAttribute}]`).removeAttr(hiddenAttribute);
+  removeAttribute(hiddenAttribute);
   removeClassName(lengthenedClass);
   removeElementsByClassName(controlsClass);
 };
